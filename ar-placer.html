@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Universal Image &amp; 3D WebAR</title>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.184.0/build/three.module.js",
+      "three/addons/exporters/GLTFExporter.js": "https://unpkg.com/three@0.184.0/examples/jsm/exporters/GLTFExporter.js"
+    }
+  }
+  </script>
+  <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.4.0/model-viewer.min.js"></script>
+
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 30%, #1f2937 0%, #0f172a 100%);
+      color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    model-viewer {
+      width: 100%;
+      height: 100%;
+      --poster-color: transparent;
+    }
+
+    .panel {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      z-index: 20;
+      background: rgba(15, 23, 42, 0.82);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 14px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .title {
+      font-size: 14px;
+      font-weight: 700;
+      color: #fbbf24;
+    }
+
+    .pick-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #38bdf8;
+      color: #0f172a;
+      font-weight: 700;
+      font-size: 13px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      border: none;
+    }
+
+    .options {
+      display: flex;
+      gap: 14px;
+      font-size: 12px;
+      color: #cbd5e1;
+      flex-wrap: wrap;
+    }
+
+    .options label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .status {
+      font-size: 12px;
+      color: #94a3b8;
+    }
+
+    .ar-btn {
+      position: fixed;
+      bottom: 28px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #fbbf24;
+      color: #111827;
+      border: none;
+      border-radius: 999px;
+      padding: 14px 26px;
+      font-size: 16px;
+      font-weight: 700;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      cursor: pointer;
+      display: none;
+    }
+
+    .ar-btn.ready {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .empty-state {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      pointer-events: none;
+      color: #94a3b8;
+      font-size: 15px;
+      line-height: 1.5;
+    }
+
+    input[type="file"] {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <div class="row">
+      <div class="title">Real-World Image &amp; 3D AR</div>
+      <label class="pick-btn" for="file-input">Choose Image / GLB</label>
+      <input id="file-input" type="file" accept="image/*,.glb,.gltf" />
+    </div>
+    <div class="options">
+      <label><input id="opt-base" type="checkbox" checked /> Stand Base</label>
+      <label><input id="opt-bg" type="checkbox" /> Auto-remove border background</label>
+    </div>
+    <div id="status" class="status">Pick any PNG/JPG image (or .glb) from your phone to place it in AR.</div>
+  </div>
+
+  <div id="empty-state" class="empty-state">
+    Tap <strong>Choose Image / GLB</strong> above to load any picture from your phone and place it in the real world.
+  </div>
+
+  <model-viewer
+    id="viewer"
+    alt="AR Object"
+    ar
+    ar-modes="webxr quick-look"
+    ar-scale="auto"
+    camera-controls
+    touch-action="pan-y"
+    shadow-intensity="1"
+    exposure="1.05"
+    camera-orbit="15deg 78deg 1.6m"
+  >
+    <button id="ar-btn" slot="ar-button" class="ar-btn">
+      Place in Real World (AR)
+    </button>
+  </model-viewer>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
+
+    const fileInput = document.getElementById("file-input");
+    const optBase = document.getElementById("opt-base");
+    const optBg = document.getElementById("opt-bg");
+    const statusEl = document.getElementById("status");
+    const emptyEl = document.getElementById("empty-state");
+    const viewer = document.getElementById("viewer");
+    const arBtn = document.getElementById("ar-btn");
+
+    let currentFile = null;
+    let currentBlobUrl = null;
+
+    function setViewerUrl(url) {
+      if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
+      currentBlobUrl = url;
+      viewer.src = url;
+      emptyEl.style.display = "none";
+      arBtn.classList.add("ready");
+    }
+
+    function removeBorderBackground(img) {
+      const canvas = document.createElement("canvas");
+      const maxDim = 1024;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const data = imageData.data;
+      const w = canvas.width;
+      const h = canvas.height;
+
+      // Sample top-left pixel as background reference
+      const bgR = data[0], bgG = data[1], bgB = data[2];
+      const visited = new Uint8Array(w * h);
+      const queue = [0, w - 1, (h - 1) * w, w * h - 1];
+      const tol = 42;
+
+      function isBg(idx) {
+        const i = idx * 4;
+        const dr = Math.abs(data[i] - bgR);
+        const dg = Math.abs(data[i + 1] - bgG);
+        const db = Math.abs(data[i + 2] - bgB);
+        // Also catch neutral light gray/white checkerboard squares
+        const isNeutral = Math.max(
+          Math.abs(data[i] - data[i + 1]),
+          Math.abs(data[i + 1] - data[i + 2])
+        ) < 18 && data[i] > 180;
+        return (dr < tol && dg < tol && db < tol) || isNeutral;
+      }
+
+      while (queue.length > 0) {
+        const idx = queue.pop();
+        if (visited[idx]) continue;
+        visited[idx] = 1;
+        if (!isBg(idx)) continue;
+        data[idx * 4 + 3] = 0;
+        const x = idx % w;
+        const y = (idx - x) / w;
+        if (x > 0) queue.push(idx - 1);
+        if (x < w - 1) queue.push(idx + 1);
+        if (y > 0) queue.push(idx - w);
+        if (y < h - 1) queue.push(idx + w);
+      }
+
+      ctx.putImageData(imageData, 0, 0);
+      return canvas;
+    }
+
+    async function imageToGlbUrl(file) {
+      const imgUrl = URL.createObjectURL(file);
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = imgUrl;
+      });
+      URL.revokeObjectURL(imgUrl);
+
+      let texSource = img;
+      if (optBg.checked) {
+        texSource = removeBorderBackground(img);
+      }
+
+      const texture = new THREE.Texture(texSource);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.needsUpdate = true;
+
+      const aspect = img.width / Math.max(1, img.height);
+      const heightM = 0.65;
+      const widthM = heightM * aspect;
+      const baseH = optBase.checked ? 0.02 : 0.0;
+
+      const group = new THREE.Group();
+      const mat = new THREE.MeshStandardMaterial({
+        map: texture,
+        alphaTest: 0.35,
+        transparent: false,
+        roughness: 0.65,
+        metalness: 0.05
+      });
+
+      const planeGeo = new THREE.PlaneGeometry(widthM, heightM);
+
+      const front = new THREE.Mesh(planeGeo, mat);
+      front.position.set(0, baseH + heightM / 2, 0.002);
+      group.add(front);
+
+      const back = new THREE.Mesh(planeGeo, mat);
+      back.rotation.y = Math.PI;
+      back.position.set(0, baseH + heightM / 2, -0.002);
+      group.add(back);
+
+      if (optBase.checked) {
+        const baseR = Math.max(0.14, Math.min(0.32, widthM * 0.45));
+        const baseGeo = new THREE.CylinderGeometry(baseR * 0.92, baseR, baseH, 36);
+        const baseMat = new THREE.MeshStandardMaterial({
+          color: 0xe2e8f0,
+          roughness: 0.45,
+          metalness: 0.1
+        });
+        const base = new THREE.Mesh(baseGeo, baseMat);
+        base.position.set(0, baseH / 2, 0);
+        group.add(base);
+      }
+
+      const exporter = new GLTFExporter();
+      const glbBuffer = await exporter.parseAsync(group, { binary: true });
+      texture.dispose();
+      return URL.createObjectURL(new Blob([glbBuffer], { type: "model/gltf-binary" }));
+    }
+
+    async function loadSelectedFile(file) {
+      if (!file) return;
+      currentFile = file;
+      const name = file.name.toLowerCase();
+
+      try {
+        if (name.endsWith(".glb") || name.endsWith(".gltf")) {
+          statusEl.textContent = "Loading 3D model: " + file.name;
+          setViewerUrl(URL.createObjectURL(file));
+          statusEl.textContent = "Ready! Tap 'Place in Real World (AR)' below.";
+        } else {
+          statusEl.textContent = "Converting image to 3D AR object...";
+          const url = await imageToGlbUrl(file);
+          setViewerUrl(url);
+          statusEl.textContent = "Ready! Tap 'Place in Real World (AR)' below.";
+        }
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = "Could not load file: " + (err.message || err);
+      }
+    }
+
+    fileInput.addEventListener("change", (e) => {
+      if (e.target.files && e.target.files[0]) {
+        loadSelectedFile(e.target.files[0]);
+      }
+    });
+
+    optBase.addEventListener("change", () => {
+      if (currentFile && !currentFile.name.toLowerCase().endsWith(".glb") && !currentFile.name.toLowerCase().endsWith(".gltf")) {
+        loadSelectedFile(currentFile);
+      }
+    });
+
+    optBg.addEventListener("change", () => {
+      if (currentFile && !currentFile.name.toLowerCase().endsWith(".glb") && !currentFile.name.toLowerCase().endsWith(".gltf")) {
+        loadSelectedFile(currentFile);
+      }
+    });
+  </script>
+</body>
+</html>
